@@ -2,6 +2,7 @@ package handler
 
 import (
 	"errors"
+	"net"
 	"net/http"
 
 	"github.com/HumaCode/go-breeze-auth/breezeauth"
@@ -25,6 +26,16 @@ func getUserID(ctx *breeze.Context) (string, bool) {
 	}
 	id, ok := val.(string)
 	return id, ok
+}
+
+// clientIP returns the TCP peer IP. X-Forwarded-For is deliberately ignored: it is client-controlled
+// and would let an attacker dodge the per-IP throttle. Behind a trusted proxy, resolve the real IP there.
+func clientIP(ctx *breeze.Context) string {
+	addr := ctx.RemoteAddr()
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		return host
+	}
+	return addr
 }
 
 // requirePrivileged blocks callers that are not admin/developer (403). denied=true means response already written.
@@ -67,6 +78,8 @@ func (h *AuthHandler) Login(ctx *breeze.Context) error {
 	if err := ctx.Bind(&req); err != nil {
 		return response.Error(ctx, http.StatusBadRequest, "Invalid request payload", err)
 	}
+
+	req.ClientIP = clientIP(ctx)
 
 	user, token, err := h.svc.Login(req)
 	if err != nil {

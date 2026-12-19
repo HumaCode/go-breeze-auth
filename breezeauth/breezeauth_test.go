@@ -544,3 +544,69 @@ func TestRoleCheck(t *testing.T) {
 		t.Fatal("unknown user must not match")
 	}
 }
+
+func TestThrottleNoEnumerationAndNoCrossIPLock(t *testing.T) {
+	_, _, svc := setupTestDB(t)
+	u, _, err := svc.Register(RegisterRequest{Name: "V", Username: "victim", Email: "victim@example.com", Password: "correctpassword"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Unknown and known identifiers must behave identically: 2x invalid, 3rd suspended.
+	for _, ident := range []string{"ghost", u.Username} {
+		for i := 1; i <= 3; i++ {
+			_, _, err := svc.Login(LoginRequest{Identifier: ident, Password: "wrong", ClientIP: "6.6.6.6"})
+			want := ErrInvalidCredentials
+			if i == 3 {
+				want = ErrAccountSuspended
+			}
+			if err != want {
+				t.Fatalf("ident=%s attempt=%d: got %v, want %v", ident, i, err, want)
+			}
+		}
+	}
+
+	// Attacker IP is locked, but the real owner on another IP is not.
+	if _, _, err := svc.Login(LoginRequest{Identifier: u.Username, Password: "correctpassword", ClientIP: "6.6.6.6"}); err != ErrAccountSuspended {
+		t.Fatalf("attacker IP must stay locked, got %v", err)
+	}
+	if _, _, err := svc.Login(LoginRequest{Identifier: u.Username, Password: "correctpassword", ClientIP: "1.1.1.1"}); err != nil {
+		t.Fatalf("owner on other IP must log in, got %v", err)
+	}
+
+	// Dev view still reports the lock + hidden reason; unsuspend clears it.
+	info, err := svc.GetSuspendDetails(u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.SuspendReason != "" {
+		// owner login success clears reason; lock itself must still show
+		t.Logf("reason after owner login: %q", info.SuspendReason)
+	}
+	if !info.IsSuspended {
+		t.Fatal("active IP lock should show as suspended to dev")
+	}
+	if err := svc.UnsuspendUser(u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := svc.Login(LoginRequest{Identifier: u.Username, Password: "correctpassword", ClientIP: "6.6.6.6"}); err != nil {
+		t.Fatalf("after unsuspend login must work, got %v", err)
+	}
+}
+
+func TestAccountWideLockAcrossIPs(t *testing.T) {
+	_, _, svc := setupTestDB(t)
+	u, _, _ := svc.Register(RegisterRequest{Name: "V", Username: "multi", Email: "multi@example.com", Password: "correctpassword"})
+	svc.config.AccountLockThreshold = 4
+
+	var last error
+	for i := 0; i < 4; i++ {
+		_, _, last = svc.Login(LoginRequest{Identifier: u.Username, Password: "bad", ClientIP: string(rune('a' + i))})
+	}
+	if last != ErrAccountSuspended {
+		t.Fatalf("4 fails across IPs must suspend account, got %v", last)
+	}
+	if _, _, err := svc.Login(LoginRequest{Identifier: u.Username, Password: "correctpassword", ClientIP: "z"}); err != ErrAccountSuspended {
+		t.Fatalf("account-wide suspend must block any IP, got %v", err)
+	}
+}

@@ -7,7 +7,8 @@ type Config struct {
 	JWTSecret                   string
 	JWTExpiration               time.Duration
 	JWTRememberMeExpiration     time.Duration
-	MaxFailedLoginAttempts      int
+	MaxFailedLoginAttempts      int // Gagal per identifier+IP sebelum dikunci
+	AccountLockThreshold        int // Total gagal lintas IP sebelum akun disuspend (default MaxFailedLoginAttempts*5)
 	SuspendDuration             time.Duration
 	ResetTokenExpiration        time.Duration
 	VerificationTokenExpiration time.Duration

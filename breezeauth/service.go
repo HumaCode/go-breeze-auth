@@ -6,6 +6,7 @@ import (
 	"html"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -38,6 +39,7 @@ type LoginRequest struct {
 	Identifier string `json:"identifier"` // Email or Username
 	Password   string `json:"password"`
 	RememberMe bool   `json:"remember_me"` // Jika true, durasi token diperpanjang (default 30 hari)
+	ClientIP   string `json:"-"`           // Diisi server (bukan dari body). Throttle dihitung per identifier+IP.
 }
 
 // SuspendInfo detail status suspend untuk role dev / admin
@@ -81,8 +83,21 @@ type UpdatePasswordRequest struct {
 
 // Service provides all authentication workflows
 type Service struct {
-	db     *gorm.DB
-	config Config
+	db       *gorm.DB
+	config   Config
+	throttle *loginThrottle
+}
+
+var (
+	dummyHashOnce sync.Once
+	dummyHash     string
+)
+
+// burnPasswordCheck spends the same bcrypt time as a real check, so unknown
+// identifiers are not distinguishable by response time.
+func burnPasswordCheck(password string) {
+	dummyHashOnce.Do(func() { dummyHash, _ = HashPassword("breezeauth-dummy-password") })
+	_ = CheckPasswordHash(password, dummyHash)
 }
 
 // New initializes the Breeze Auth service
@@ -104,8 +119,9 @@ func New(db *gorm.DB, cfg ...Config) *Service {
 		}
 	}
 	return &Service{
-		db:     db,
-		config: c,
+		db:       db,
+		config:   c,
+		throttle: newLoginThrottle(),
 	}
 }
 
@@ -167,59 +183,83 @@ func (s *Service) Register(req RegisterRequest) (*User, string, error) {
 	return user, token, nil
 }
 
-// Login verifies credentials by email or username, checking throttling/suspend, activation & verification
+// Login verifies credentials by email or username, checking throttling/suspend, activation & verification.
+//
+// Throttle is per (identifier, ClientIP): 3 failures lock only that pair for SuspendDuration, so an
+// attacker cannot lock the real owner out from another IP. Unknown identifiers are throttled and
+// answered identically (same errors, same bcrypt cost), so existence is not revealed. An account-wide
+// DB suspend still applies after AccountLockThreshold failures across all IPs.
 func (s *Service) Login(req LoginRequest) (*User, string, error) {
-	identifier := strings.ToLower(strings.TrimSpace(req.Identifier))
+	identifier := normalizeIdent(req.Identifier)
 	if identifier == "" || req.Password == "" {
 		return nil, "", ErrEmptyFields
+	}
+
+	maxAttempts := s.config.MaxFailedLoginAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = 3
+	}
+	suspendDuration := s.config.SuspendDuration
+	if suspendDuration <= 0 {
+		suspendDuration = 10 * time.Minute
+	}
+	accountLimit := s.config.AccountLockThreshold
+	if accountLimit <= 0 {
+		accountLimit = maxAttempts * 5
+	}
+
+	now := time.Now()
+
+	// 0. Pair sedang dikunci (berlaku sama untuk akun ada maupun tidak)
+	if s.throttle.blocked(identifier, req.ClientIP, now) {
+		burnPasswordCheck(req.Password)
+		return nil, "", ErrAccountSuspended
 	}
 
 	var user User
 	err := s.db.Where("email = ? OR username = ?", identifier, identifier).First(&user).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
+			burnPasswordCheck(req.Password)
+			if s.throttle.fail(identifier, req.ClientIP, now, maxAttempts, suspendDuration) {
+				return nil, "", ErrAccountSuspended
+			}
 			return nil, "", ErrInvalidCredentials
 		}
 		return nil, "", err
 	}
 
-	now := time.Now()
-
-	// 1. Cek apakah user sedang dalam status suspend
+	// 1. Suspend level akun (hasil serangan terdistribusi atau manual)
 	if user.SuspendedUntil != nil {
 		if now.Before(*user.SuspendedUntil) {
 			return nil, "", ErrAccountSuspended
 		}
-		// Masa suspend (misal 10 menit) telah terlewati, pulihkan status suspend otomatis
 		user.SuspendedUntil = nil
 		user.SuspendReason = ""
 		user.FailedLoginAttempts = 0
 		_ = s.db.Save(&user)
 	}
 
-	// 2. Verifikasi Password dengan Throttling (3x gagal -> suspend 10 menit)
+	// 2. Verifikasi password
 	if !CheckPasswordHash(req.Password, user.PasswordHash) {
-		user.FailedLoginAttempts++
-		maxAttempts := s.config.MaxFailedLoginAttempts
-		if maxAttempts <= 0 {
-			maxAttempts = 3
-		}
+		locked := s.throttle.fail(identifier, req.ClientIP, now, maxAttempts, suspendDuration)
 
-		if user.FailedLoginAttempts >= maxAttempts {
-			suspendDuration := s.config.SuspendDuration
-			if suspendDuration <= 0 {
-				suspendDuration = 10 * time.Minute
-			}
-			suspendUntil := now.Add(suspendDuration)
-			user.SuspendedUntil = &suspendUntil
-			// Keterangan suspend tersembunyi yang hanya bisa dilihat role dev
-			user.SuspendReason = fmt.Sprintf("Akun ditangguhkan otomatis oleh sistem: 3x gagal memasukkan password pada %s", now.Format("2006-01-02 15:04:05"))
+		user.FailedLoginAttempts++
+		if user.FailedLoginAttempts >= accountLimit {
+			until := now.Add(suspendDuration)
+			user.SuspendedUntil = &until
+			user.SuspendReason = fmt.Sprintf("Akun ditangguhkan otomatis oleh sistem: %dx gagal login dari banyak sumber pada %s", accountLimit, now.Format("2006-01-02 15:04:05"))
 			user.FailedLoginAttempts = 0
-			_ = s.db.Save(&user)
+			locked = true
+		} else if locked {
+			// Keterangan tersembunyi untuk dev; hanya mengunci pair identifier+IP, bukan seluruh akun
+			user.SuspendReason = fmt.Sprintf("Login dikunci otomatis oleh sistem: %dx gagal memasukkan password dari IP %q pada %s", maxAttempts, req.ClientIP, now.Format("2006-01-02 15:04:05"))
+		}
+		_ = s.db.Save(&user)
+
+		if locked {
 			return nil, "", ErrAccountSuspended
 		}
-
-		_ = s.db.Save(&user)
 		return nil, "", ErrInvalidCredentials
 	}
 
@@ -233,7 +273,8 @@ func (s *Service) Login(req LoginRequest) (*User, string, error) {
 		return nil, "", ErrEmailUnverified
 	}
 
-	// 5. Login berhasil: reset counter gagal login & bersihkan catatan suspend
+	// 5. Login berhasil: reset counter & catatan
+	s.throttle.reset(identifier, req.ClientIP)
 	if user.FailedLoginAttempts > 0 || user.SuspendedUntil != nil || user.SuspendReason != "" {
 		user.FailedLoginAttempts = 0
 		user.SuspendedUntil = nil
@@ -540,6 +581,8 @@ func (s *Service) UnsuspendUser(userID string) error {
 	user.FailedLoginAttempts = 0
 	user.IsActive = 1
 
+	s.throttle.clear(normalizeIdent(user.Email), normalizeIdent(user.Username))
+
 	return s.db.Save(&user).Error
 }
 
@@ -554,10 +597,20 @@ func (s *Service) GetSuspendDetails(userID string) (*SuspendInfo, error) {
 	}
 
 	now := time.Now()
-	isSuspended := user.SuspendedUntil != nil && now.Before(*user.SuspendedUntil)
+	suspendedUntil := user.SuspendedUntil
+	if suspendedUntil != nil && !now.Before(*suspendedUntil) {
+		suspendedUntil = nil
+	}
+	// Ikut hitung kunci per identifier+IP yang sedang aktif
+	if until, ok := s.throttle.lockedUntil(now, normalizeIdent(user.Email), normalizeIdent(user.Username)); ok {
+		if suspendedUntil == nil || until.After(*suspendedUntil) {
+			suspendedUntil = &until
+		}
+	}
+	isSuspended := suspendedUntil != nil
 	var remainingSecs int64
 	if isSuspended {
-		remainingSecs = int64(time.Until(*user.SuspendedUntil).Seconds())
+		remainingSecs = int64(time.Until(*suspendedUntil).Seconds())
 	}
 
 	return &SuspendInfo{
@@ -566,7 +619,7 @@ func (s *Service) GetSuspendDetails(userID string) (*SuspendInfo, error) {
 		Email:               user.Email,
 		IsActive:            user.IsActive,
 		IsSuspended:         isSuspended,
-		SuspendedUntil:      user.SuspendedUntil,
+		SuspendedUntil:      suspendedUntil,
 		RemainingSeconds:    remainingSecs,
 		FailedLoginAttempts: user.FailedLoginAttempts,
 		SuspendReason:       user.SuspendReason,
