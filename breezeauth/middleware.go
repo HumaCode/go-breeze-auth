@@ -34,12 +34,11 @@ func BreezeMiddleware(secret string) breeze.HandlerFunc {
 		}
 
 		claims, err := ValidateJWT(secret, parts[1])
-		if err != nil {
+		if err != nil { // detail parser sengaja tidak dikirim ke klien
 			ctx.Status(http.StatusUnauthorized)
 			return ctx.JSON(map[string]interface{}{
 				"success": false,
 				"message": "Invalid or expired token",
-				"error":   err.Error(),
 			})
 		}
 
