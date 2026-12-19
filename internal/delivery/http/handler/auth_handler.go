@@ -27,6 +27,18 @@ func getUserID(ctx *breeze.Context) (string, bool) {
 	return id, ok
 }
 
+// requirePrivileged blocks callers that are not admin/developer (403). denied=true means response already written.
+func (h *AuthHandler) requirePrivileged(ctx *breeze.Context) (error, bool) {
+	userID, ok := getUserID(ctx)
+	if !ok {
+		return response.Error(ctx, http.StatusUnauthorized, "Unauthorized", nil), true
+	}
+	if err := h.svc.RequireRole(userID, breezeauth.RoleAdmin, breezeauth.RoleDeveloper); err != nil {
+		return response.Error(ctx, http.StatusForbidden, err.Error(), nil), true
+	}
+	return nil, false
+}
+
 // Register handles user registration
 func (h *AuthHandler) Register(ctx *breeze.Context) error {
 	var req breezeauth.RegisterRequest
@@ -195,6 +207,9 @@ func (h *AuthHandler) Logout(ctx *breeze.Context) error {
 
 // UnsuspendUser reactivates a suspended user account (untuk role dev / admin)
 func (h *AuthHandler) UnsuspendUser(ctx *breeze.Context) error {
+	if resp, denied := h.requirePrivileged(ctx); denied {
+		return resp
+	}
 	targetUserID := ctx.Param("id")
 	if targetUserID == "" {
 		return response.Error(ctx, http.StatusBadRequest, "User ID is required", nil)
@@ -209,6 +224,9 @@ func (h *AuthHandler) UnsuspendUser(ctx *breeze.Context) error {
 
 // GetSuspendDetails returns detailed suspend information with hidden reason for dev
 func (h *AuthHandler) GetSuspendDetails(ctx *breeze.Context) error {
+	if resp, denied := h.requirePrivileged(ctx); denied {
+		return resp
+	}
 	targetUserID := ctx.Param("id")
 	if targetUserID == "" {
 		return response.Error(ctx, http.StatusBadRequest, "User ID is required", nil)

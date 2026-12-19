@@ -22,6 +22,8 @@ var (
 	ErrInvalidOrExpiredToken  = errors.New("invalid or expired token")
 	ErrInvalidCurrentPassword = errors.New("current password does not match")
 	ErrEmptyFields            = errors.New("required fields cannot be empty")
+	ErrForbidden              = errors.New("you do not have permission to perform this action")
+	ErrInvalidRole            = errors.New("invalid role")
 )
 
 // DTOs for Auth actions
@@ -478,6 +480,49 @@ func (s *Service) UpdatePassword(userID string, req UpdatePasswordRequest) error
 	}
 
 	return s.db.Model(&User{}).Where("id = ?", userID).Update("password_hash", newHash).Error
+}
+
+// HasRole reports whether the user's current role (read from DB, so revocation is immediate) is one of roles.
+// Inactive or unknown users never match.
+func (s *Service) HasRole(userID string, roles ...string) bool {
+	var user User
+	if err := s.db.Select("role", "is_active").First(&user, "id = ?", userID).Error; err != nil {
+		return false
+	}
+	if user.IsActive == 0 {
+		return false
+	}
+	for _, r := range roles {
+		if user.Role == r {
+			return true
+		}
+	}
+	return false
+}
+
+// RequireRole returns ErrForbidden unless the user holds one of roles.
+func (s *Service) RequireRole(userID string, roles ...string) error {
+	if !s.HasRole(userID, roles...) {
+		return ErrForbidden
+	}
+	return nil
+}
+
+// SetRole assigns a role to a user. Trusted/server-side use only (seeding, CLI); not exposed over HTTP.
+func (s *Service) SetRole(userID, role string) error {
+	switch role {
+	case RoleUser, RoleAdmin, RoleDeveloper:
+	default:
+		return ErrInvalidRole
+	}
+	res := s.db.Model(&User{}).Where("id = ?", userID).Update("role", role)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrUserNotFound
+	}
+	return nil
 }
 
 // UnsuspendUser reactivates a suspended user account (dapat dipanggil oleh role dev/admin)

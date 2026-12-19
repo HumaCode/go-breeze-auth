@@ -518,3 +518,29 @@ func TestXSSProtection(t *testing.T) {
 }
 
 
+
+func TestRoleCheck(t *testing.T) {
+	_, _, svc := setupTestDB(t)
+	u, _, err := svc.Register(RegisterRequest{Name: "A", Username: "roleuser", Email: "role@example.com", Password: "pass12345"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Role != RoleUser {
+		t.Fatalf("default role = %q, want %q", u.Role, RoleUser)
+	}
+	if err := svc.RequireRole(u.ID, RoleAdmin, RoleDeveloper); err != ErrForbidden {
+		t.Fatalf("plain user must be forbidden, got %v", err)
+	}
+	if err := svc.SetRole(u.ID, "root"); err != ErrInvalidRole {
+		t.Fatalf("want ErrInvalidRole, got %v", err)
+	}
+	if err := svc.SetRole(u.ID, RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RequireRole(u.ID, RoleAdmin, RoleDeveloper); err != nil {
+		t.Fatalf("admin must pass, got %v", err)
+	}
+	if svc.HasRole("missing-id", RoleAdmin) {
+		t.Fatal("unknown user must not match")
+	}
+}

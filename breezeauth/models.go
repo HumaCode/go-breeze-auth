@@ -33,7 +33,15 @@ type User struct {
 	FailedLoginAttempts int        `gorm:"type:int;default:0;not null" json:"failed_login_attempts"`
 	SuspendedUntil      *time.Time `gorm:"index" json:"suspended_until,omitempty"`
 	SuspendReason       string     `gorm:"type:varchar(255);default:''" json:"-"` // Tersembunyi dari JSON publik, hanya bisa dilihat role dev
+	Role                string     `gorm:"type:varchar(30);default:'user';not null;index" json:"role"`
 }
+
+// Role constants. Register always creates RoleUser; promote via Service.SetRole.
+const (
+	RoleUser      = "user"
+	RoleAdmin     = "admin"
+	RoleDeveloper = "developer"
+)
 
 func (User) TableName() string {
 	return "users"
