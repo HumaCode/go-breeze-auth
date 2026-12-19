@@ -51,7 +51,7 @@ Proyek ini memiliki **2 Mode Penggunaan**:
 Di dalam folder proyek Golang Anda, jalankan perintah:
 
 ```bash
-go get github.com/HumaCode/go-breeze-auth/breezeauth
+go get github.com/HumaCode/go-breeze-auth/breezeauth@v1.0.0
 ```
 
 ---
