@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -48,7 +49,7 @@ func setupTestDB(t *testing.T) (*gorm.DB, *memoryMailer, *Service) {
 
 	mailer := &memoryMailer{}
 	cfg := Config{
-		JWTSecret:                   "test-secret-key-123",
+		JWTSecret:                   "test-secret-key-123-0123456789abcdef",
 		JWTExpiration:               2 * time.Hour,
 		ResetTokenExpiration:        15 * time.Minute,
 		VerificationTokenExpiration: 2 * time.Hour,
@@ -206,7 +207,7 @@ func TestEmailVerification(t *testing.T) {
 	db, mailer, _ := setupTestDB(t)
 
 	cfg := Config{
-		JWTSecret:                "test-secret",
+		JWTSecret:                "test-secret-0123456789abcdef-0123456789",
 		RequireEmailVerification: true,
 		Mailer:                   mailer,
 	}
@@ -331,7 +332,7 @@ func TestAuthMiddleware(t *testing.T) {
 		_, _ = w.Write([]byte("OK"))
 	})
 
-	protectedHandler := AuthMiddleware("test-secret-key-123")(handler)
+	protectedHandler := AuthMiddleware("test-secret-key-123-0123456789abcdef")(handler)
 
 	// Request without header
 	req := httptest.NewRequest("GET", "/protected", nil)
@@ -460,7 +461,7 @@ func TestRememberMeTokenDuration(t *testing.T) {
 		t.Fatalf("login normal failed: %v", err)
 	}
 
-	claimsNormal, err := ValidateJWT("test-secret-key-123", tokenNormal)
+	claimsNormal, err := ValidateJWT("test-secret-key-123-0123456789abcdef", tokenNormal)
 	if err != nil {
 		t.Fatalf("validate token failed: %v", err)
 	}
@@ -476,7 +477,7 @@ func TestRememberMeTokenDuration(t *testing.T) {
 		t.Fatalf("login remember-me failed: %v", err)
 	}
 
-	claimsRemember, err := ValidateJWT("test-secret-key-123", tokenRemember)
+	claimsRemember, err := ValidateJWT("test-secret-key-123-0123456789abcdef", tokenRemember)
 	if err != nil {
 		t.Fatalf("validate remember-me token failed: %v", err)
 	}
@@ -619,4 +620,29 @@ func TestLoginLockMessageFollowsConfig(t *testing.T) {
 	if !strings.Contains(got, "15 menit") || !strings.Contains(got, "5 kali") {
 		t.Fatalf("message ignores config: %q", got)
 	}
+}
+
+func TestConfigValidateJWTSecret(t *testing.T) {
+	for name, secret := range map[string]string{
+		"empty":       "",
+		"spaces":      "                                  ",
+		"short":       "short-secret",
+		"placeholder": "super-secret-jwt-key-change-this-in-production",
+	} {
+		if _, err := NewService(nil, Config{JWTSecret: secret}); !errors.Is(err, ErrWeakJWTSecret) {
+			t.Errorf("%s: want ErrWeakJWTSecret, got %v", name, err)
+		}
+	}
+	if _, err := NewService(nil); !errors.Is(err, ErrWeakJWTSecret) {
+		t.Errorf("no cfg: want ErrWeakJWTSecret, got %v", err)
+	}
+	if _, err := NewService(nil, Config{JWTSecret: strings.Repeat("k", 32)}); err != nil {
+		t.Errorf("valid secret rejected: %v", err)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("New must panic on weak secret")
+		}
+	}()
+	New(nil, Config{JWTSecret: "x"})
 }

@@ -57,7 +57,7 @@ func LoadConfig() *Config {
 		DBPassword:               getEnv("DB_PASSWORD", "postgres"),
 		DBName:                   getEnv("DB_NAME", "go_breeze_auth"),
 		DBSSLMode:                getEnv("DB_SSLMODE", "disable"),
-		JWTSecret:                getEnv("JWT_SECRET", "super-secret-jwt-key-change-this-in-production"),
+		JWTSecret:                getEnv("JWT_SECRET", ""),
 		JWTExpirationHours:       jwtHours,
 		MailerDriver:             getEnv("MAILER_DRIVER", "log"),
 		SMTPHost:                 getEnv("SMTP_HOST", "smtp.mailtrap.io"),

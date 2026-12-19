@@ -49,7 +49,7 @@ func main() {
 	}
 
 	// 5. Initialize Core BreezeAuth Service
-	breezeAuthService := breezeauth.New(db, breezeauth.Config{
+	breezeAuthService, err := breezeauth.NewService(db, breezeauth.Config{
 		JWTSecret:                cfg.JWTSecret,
 		JWTExpiration:            cfg.JWTExpirationDuration(),
 		FrontendResetPasswordURL: cfg.FrontendResetPasswordURL,
@@ -57,6 +57,9 @@ func main() {
 		Mailer:                   mailer,
 		RequireEmailVerification: cfg.RequireEmailVerification,
 	})
+	if err != nil {
+		log.Fatalf("[FATAL] Invalid auth config: %v", err)
+	}
 
 	// 6. Setup Handlers & Router
 	authHandler := handler.NewAuthHandler(breezeAuthService)

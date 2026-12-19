@@ -1,6 +1,17 @@
 package breezeauth
 
-import "time"
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// MinJWTSecretLength is the minimum JWTSecret length in bytes (HS256 needs a 256-bit key).
+const MinJWTSecretLength = 32
+
+// ErrWeakJWTSecret is returned when JWTSecret is empty, too short or a known placeholder.
+var ErrWeakJWTSecret = errors.New("breezeauth: weak JWT secret")
 
 // Config defines settings for the Breeze authentication system
 type Config struct {
@@ -21,7 +32,7 @@ type Config struct {
 // DefaultConfig provides sensible production-ready defaults (using LogMailer)
 func DefaultConfig() Config {
 	return Config{
-		JWTSecret:                   "change-this-secret-in-production",
+		JWTSecret:                   "", // wajib diisi pemanggil; lihat Config.Validate
 		JWTExpiration:               24 * time.Hour,
 		JWTRememberMeExpiration:     30 * 24 * time.Hour, // 30 hari jika remember me aktif
 		MaxFailedLoginAttempts:      3,                   // Suspend setelah 3x gagal login
@@ -35,3 +46,17 @@ func DefaultConfig() Config {
 	}
 }
 
+
+// Validate checks settings that must never fall back to defaults.
+func (c Config) Validate() error {
+	secret := strings.TrimSpace(c.JWTSecret)
+	switch {
+	case secret == "":
+		return fmt.Errorf("%w: JWTSecret is empty (generate one, e.g. `openssl rand -hex 32`)", ErrWeakJWTSecret)
+	case len(c.JWTSecret) < MinJWTSecretLength:
+		return fmt.Errorf("%w: JWTSecret must be at least %d bytes, got %d", ErrWeakJWTSecret, MinJWTSecretLength, len(c.JWTSecret))
+	case strings.Contains(strings.ToLower(secret), "change-this"):
+		return fmt.Errorf("%w: JWTSecret is still a placeholder value", ErrWeakJWTSecret)
+	}
+	return nil
+}

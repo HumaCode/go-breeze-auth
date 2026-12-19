@@ -100,8 +100,20 @@ func burnPasswordCheck(password string) {
 	_ = CheckPasswordHash(password, dummyHash)
 }
 
-// New initializes the Breeze Auth service
+// New initializes the Breeze Auth service. It panics if the config is invalid (weak or missing
+// JWTSecret), so a misconfigured server fails at startup instead of issuing forgeable tokens.
+// Use NewService to handle the error yourself.
 func New(db *gorm.DB, cfg ...Config) *Service {
+	s, err := NewService(db, cfg...)
+	if err != nil {
+		panic(err)
+	}
+	return s
+}
+
+// NewService is like New but returns the validation error instead of panicking.
+// With no cfg, DefaultConfig is used, which has no JWTSecret and therefore always fails validation.
+func NewService(db *gorm.DB, cfg ...Config) (*Service, error) {
 	c := DefaultConfig()
 	if len(cfg) > 0 {
 		c = cfg[0]
@@ -118,11 +130,14 @@ func New(db *gorm.DB, cfg ...Config) *Service {
 			c.Mailer = NewLogMailer()
 		}
 	}
+	if err := c.Validate(); err != nil {
+		return nil, err
+	}
 	return &Service{
 		db:       db,
 		config:   c,
 		throttle: newLoginThrottle(),
-	}
+	}, nil
 }
 
 // Register registers a new user, hashes the password, and returns the user & JWT token
