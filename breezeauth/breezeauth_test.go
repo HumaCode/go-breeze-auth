@@ -646,3 +646,42 @@ func TestConfigValidateJWTSecret(t *testing.T) {
 	}()
 	New(nil, Config{JWTSecret: "x"})
 }
+
+func TestTokenRevokedOnSuspendOrDeactivate(t *testing.T) {
+	db, _, svc := setupTestDB(t)
+	u, token, err := svc.Register(RegisterRequest{Name: "T", Username: "tokenuser", Email: "tok@example.com", Password: "correctpassword"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	call := func() int {
+		rr := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		svc.AuthMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })).ServeHTTP(rr, req)
+		return rr.Code
+	}
+
+	if c := call(); c != 200 {
+		t.Fatalf("active user: got %d", c)
+	}
+
+	until := time.Now().Add(10 * time.Minute)
+	db.Model(&User{}).Where("id = ?", u.ID).Update("suspended_until", until)
+	if c := call(); c != 401 {
+		t.Fatalf("suspended user token must be rejected, got %d", c)
+	}
+
+	if err := svc.UnsuspendUser(u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if c := call(); c != 200 {
+		t.Fatalf("after unsuspend token must work, got %d", c)
+	}
+
+	db.Model(&User{}).Where("id = ?", u.ID).Update("is_active", 0)
+	if c := call(); c != 401 {
+		t.Fatalf("inactive user token must be rejected, got %d", c)
+	}
+
+}

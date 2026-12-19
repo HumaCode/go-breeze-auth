@@ -13,7 +13,20 @@ type contextKey string
 const userClaimsContextKey = contextKey("go_breeze_auth_claims")
 
 // BreezeMiddleware provides an authentication middleware handler for the nelthaarion/breeze/v2 framework
+//
+// Stateless: only checks signature and expiry. A suspended/deactivated user keeps access until the
+// token expires. Prefer Service.BreezeMiddleware, which also checks the account in the DB.
 func BreezeMiddleware(secret string) breeze.HandlerFunc {
+	return breezeMiddleware(func(token string) (*Claims, error) { return ValidateJWT(secret, token) })
+}
+
+// BreezeMiddleware is the account-aware variant: besides the JWT it rejects users who are
+// deleted, inactive or account-suspended, so suspension takes effect immediately (1 DB read/request).
+func (s *Service) BreezeMiddleware() breeze.HandlerFunc {
+	return breezeMiddleware(s.ValidateToken)
+}
+
+func breezeMiddleware(validate func(string) (*Claims, error)) breeze.HandlerFunc {
 	return func(ctx *breeze.Context) error {
 		authHeader := ctx.GetHeader("Authorization")
 		if authHeader == "" {
@@ -33,7 +46,7 @@ func BreezeMiddleware(secret string) breeze.HandlerFunc {
 			})
 		}
 
-		claims, err := ValidateJWT(secret, parts[1])
+		claims, err := validate(parts[1])
 		if err != nil { // detail parser sengaja tidak dikirim ke klien
 			ctx.Status(http.StatusUnauthorized)
 			return ctx.JSON(map[string]interface{}{
@@ -52,7 +65,18 @@ func BreezeMiddleware(secret string) breeze.HandlerFunc {
 }
 
 // AuthMiddleware produces a standard net/http compatible middleware for JWT verification
+//
+// Stateless, see BreezeMiddleware. Prefer Service.AuthMiddleware.
 func AuthMiddleware(secret string) func(next http.Handler) http.Handler {
+	return authMiddleware(func(token string) (*Claims, error) { return ValidateJWT(secret, token) })
+}
+
+// AuthMiddleware is the account-aware net/http variant, see Service.BreezeMiddleware.
+func (s *Service) AuthMiddleware() func(next http.Handler) http.Handler {
+	return authMiddleware(s.ValidateToken)
+}
+
+func authMiddleware(validate func(string) (*Claims, error)) func(next http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			authHeader := r.Header.Get("Authorization")
@@ -67,7 +91,7 @@ func AuthMiddleware(secret string) func(next http.Handler) http.Handler {
 				return
 			}
 
-			claims, err := ValidateJWT(secret, parts[1])
+			claims, err := validate(parts[1])
 			if err != nil {
 				http.Error(w, `{"error":"invalid or expired token"}`, http.StatusUnauthorized)
 				return

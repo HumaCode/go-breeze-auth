@@ -66,6 +66,7 @@ func main() {
 	appRouter := router.SetupRouter(&router.RouterDependencies{
 		Config:      cfg,
 		AuthHandler: authHandler,
+		AuthService: breezeAuthService,
 	})
 
 	// 7. Initialize Worker Pool & Start Breeze Server

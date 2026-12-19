@@ -13,6 +13,7 @@ import (
 type RouterDependencies struct {
 	Config      *config.Config
 	AuthHandler *handler.AuthHandler
+	AuthService *breezeauth.Service
 }
 
 // SetupRouter registers all public and protected routes
@@ -36,8 +37,8 @@ func SetupRouter(deps *RouterDependencies) *breeze.Router {
 		})
 	})
 
-	// JWT Auth Middleware from reusable core package
-	authMw := breezeauth.BreezeMiddleware(deps.Config.JWTSecret)
+	// JWT Auth Middleware (checks account state in DB, so suspend is immediate)
+	authMw := deps.AuthService.BreezeMiddleware()
 
 	// Public Auth Endpoints
 	r.HandleBlocking(breeze.POST, "/api/v1/auth/register", deps.AuthHandler.Register)

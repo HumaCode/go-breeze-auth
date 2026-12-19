@@ -557,6 +557,28 @@ func (s *Service) UpdatePassword(userID string, req UpdatePasswordRequest) error
 	return s.db.Model(&User{}).Where("id = ?", userID).Update("password_hash", newHash).Error
 }
 
+// ValidateToken verifies the JWT and then checks the account in the DB. It fails when the user no
+// longer exists, is inactive, or is suspended at account level (distributed-attack or manual
+// suspend), so tokens issued before the suspension stop working immediately.
+// Per-IP login locks do not revoke tokens.
+func (s *Service) ValidateToken(token string) (*Claims, error) {
+	claims, err := ValidateJWT(s.config.JWTSecret, token)
+	if err != nil {
+		return nil, err
+	}
+	var user User
+	if err := s.db.Select("id", "is_active", "suspended_until").First(&user, "id = ?", claims.UserID).Error; err != nil {
+		return nil, ErrInvalidOrExpiredToken
+	}
+	if user.IsActive == 0 {
+		return nil, ErrUserInactive
+	}
+	if user.SuspendedUntil != nil && time.Now().Before(*user.SuspendedUntil) {
+		return nil, ErrAccountSuspended
+	}
+	return claims, nil
+}
+
 // HasRole reports whether the user's current role (read from DB, so revocation is immediate) is one of roles.
 // Inactive or unknown users never match.
 func (s *Service) HasRole(userID string, roles ...string) bool {
