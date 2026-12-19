@@ -85,7 +85,7 @@ func (h *AuthHandler) Login(ctx *breeze.Context) error {
 	if err != nil {
 		statusCode := http.StatusUnauthorized
 		if errors.Is(err, breezeauth.ErrAccountSuspended) {
-			return response.Error(ctx, http.StatusTooManyRequests, "Akun Anda sedang ditangguhkan selama 10 menit karena 3 kali salah memasukkan username/password. Silakan tunggu atau hubungi developer.", nil)
+			return response.Error(ctx, http.StatusTooManyRequests, h.svc.LoginLockMessage(), nil)
 		}
 		if errors.Is(err, breezeauth.ErrUserInactive) || errors.Is(err, breezeauth.ErrEmailUnverified) {
 			statusCode = http.StatusForbidden

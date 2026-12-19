@@ -610,3 +610,13 @@ func TestAccountWideLockAcrossIPs(t *testing.T) {
 		t.Fatalf("account-wide suspend must block any IP, got %v", err)
 	}
 }
+
+func TestLoginLockMessageFollowsConfig(t *testing.T) {
+	_, _, svc := setupTestDB(t)
+	svc.config.MaxFailedLoginAttempts = 5
+	svc.config.SuspendDuration = 15 * time.Minute
+	got := svc.LoginLockMessage()
+	if !strings.Contains(got, "15 menit") || !strings.Contains(got, "5 kali") {
+		t.Fatalf("message ignores config: %q", got)
+	}
+}

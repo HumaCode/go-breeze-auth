@@ -183,6 +183,25 @@ func (s *Service) Register(req RegisterRequest) (*User, string, error) {
 	return user, token, nil
 }
 
+// LoginLockMessage returns a user-facing message for ErrAccountSuspended built from the active config.
+func (s *Service) LoginLockMessage() string {
+	max := s.config.MaxFailedLoginAttempts
+	if max <= 0 {
+		max = 3
+	}
+	d := s.config.SuspendDuration
+	if d <= 0 {
+		d = 10 * time.Minute
+	}
+	var dur string
+	if d%time.Minute == 0 {
+		dur = fmt.Sprintf("%d menit", int(d/time.Minute))
+	} else {
+		dur = fmt.Sprintf("%d detik", int(d.Round(time.Second)/time.Second))
+	}
+	return fmt.Sprintf("Akun Anda sedang ditangguhkan selama %s karena %d kali salah memasukkan username/password. Silakan tunggu atau hubungi developer.", dur, max)
+}
+
 // Login verifies credentials by email or username, checking throttling/suspend, activation & verification.
 //
 // Throttle is per (identifier, ClientIP): 3 failures lock only that pair for SuspendDuration, so an
