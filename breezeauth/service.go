@@ -140,6 +140,20 @@ func NewService(db *gorm.DB, cfg ...Config) (*Service, error) {
 	}, nil
 }
 
+// mapUniqueViolation turns a failed write into ErrUsernameTaken/ErrEmailTaken when a concurrent
+// request won the race for the username or email. Works across drivers by re-checking, instead of
+// parsing driver-specific messages. Other errors are returned unchanged. excludeID skips that user.
+func (s *Service) mapUniqueViolation(err error, username, email, excludeID string) error {
+	var n int64
+	if username != "" && s.db.Model(&User{}).Where("username = ? AND id != ?", username, excludeID).Count(&n).Error == nil && n > 0 {
+		return ErrUsernameTaken
+	}
+	if email != "" && s.db.Model(&User{}).Where("email = ? AND id != ?", email, excludeID).Count(&n).Error == nil && n > 0 {
+		return ErrEmailTaken
+	}
+	return err
+}
+
 // Register registers a new user, hashes the password, and returns the user & JWT token
 func (s *Service) Register(req RegisterRequest) (*User, string, error) {
 	// XSS Sanitization & normalisasi
@@ -182,7 +196,8 @@ func (s *Service) Register(req RegisterRequest) (*User, string, error) {
 	}
 
 	if err := s.db.Create(user).Error; err != nil {
-		return nil, "", err
+		// Pre-checks above are racy; the unique indexes are the real guard. Map their violation.
+		return nil, "", s.mapUniqueViolation(err, req.Username, req.Email, "")
 	}
 
 	// If verification is required, send verification email
@@ -528,7 +543,7 @@ func (s *Service) UpdateProfile(userID string, req UpdateProfileRequest) (*User,
 	}
 
 	if err := s.db.Save(user).Error; err != nil {
-		return nil, err
+		return nil, s.mapUniqueViolation(err, user.Username, user.Email, userID)
 	}
 
 	return user, nil

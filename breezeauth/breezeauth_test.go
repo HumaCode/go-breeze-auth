@@ -685,3 +685,47 @@ func TestTokenRevokedOnSuspendOrDeactivate(t *testing.T) {
 	}
 
 }
+
+func TestRegisterConcurrentDuplicate(t *testing.T) {
+	db, _, svc := setupTestDB(t)
+	if sqlDB, err := db.DB(); err == nil {
+		sqlDB.SetMaxOpenConns(1) // :memory: is per-connection
+	}
+
+	const n = 8
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		go func() {
+			_, _, err := svc.Register(RegisterRequest{Name: "Race", Username: "racer", Email: "racer@example.com", Password: "correctpassword"})
+			errs <- err
+		}()
+	}
+	ok := 0
+	for i := 0; i < n; i++ {
+		switch err := <-errs; err {
+		case nil:
+			ok++
+		case ErrUsernameTaken, ErrEmailTaken:
+		default:
+			t.Errorf("unexpected error: %v", err)
+		}
+	}
+	if ok != 1 {
+		t.Fatalf("want exactly 1 success, got %d", ok)
+	}
+}
+
+func TestMapUniqueViolation(t *testing.T) {
+	_, _, svc := setupTestDB(t)
+	a, _, _ := svc.Register(RegisterRequest{Name: "A", Username: "aaa", Email: "a@example.com", Password: "correctpassword"})
+	boom := errors.New("driver unique violation")
+	if err := svc.mapUniqueViolation(boom, "aaa", "x@example.com", ""); err != ErrUsernameTaken {
+		t.Errorf("got %v", err)
+	}
+	if err := svc.mapUniqueViolation(boom, "zzz", "a@example.com", ""); err != ErrEmailTaken {
+		t.Errorf("got %v", err)
+	}
+	if err := svc.mapUniqueViolation(boom, "aaa", "a@example.com", a.ID); err != boom {
+		t.Errorf("own row must not count, got %v", err)
+	}
+}
