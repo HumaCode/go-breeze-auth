@@ -773,3 +773,26 @@ func TestInputValidation(t *testing.T) {
 		t.Errorf("name-only update must work: %v", err)
 	}
 }
+
+func TestUnsuspendDoesNotReactivateInactive(t *testing.T) {
+	db, _, svc := setupTestDB(t)
+	u, _, _ := svc.Register(RegisterRequest{Name: "I", Username: "inactive1", Email: "in@example.com", Password: "correctpassword"})
+	db.Model(&User{}).Where("id = ?", u.ID).Update("is_active", 0)
+
+	if err := svc.UnsuspendUser(u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := svc.Login(LoginRequest{Identifier: u.Username, Password: "correctpassword"}); err != ErrUserInactive {
+		t.Fatalf("deactivated account must stay inactive after unsuspend, got %v", err)
+	}
+	got, _ := svc.GetProfile(u.ID)
+	if got.FailedLoginAttempts != 0 {
+		t.Fatalf("counter must stay 0")
+	}
+	// wrong password on inactive account: no DB counter growth
+	svc.Login(LoginRequest{Identifier: u.Username, Password: "wrongpass1"})
+	got, _ = svc.GetProfile(u.ID)
+	if got.FailedLoginAttempts != 0 {
+		t.Fatalf("inactive account must not accrue DB failures, got %d", got.FailedLoginAttempts)
+	}
+}

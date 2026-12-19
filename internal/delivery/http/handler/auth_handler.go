@@ -232,7 +232,7 @@ func (h *AuthHandler) UnsuspendUser(ctx *breeze.Context) error {
 		return response.Error(ctx, http.StatusBadRequest, err.Error(), nil)
 	}
 
-	return response.Success(ctx, http.StatusOK, "User account unsuspended successfully and reactivated", nil)
+	return response.Success(ctx, http.StatusOK, "User account unsuspended successfully", nil)
 }
 
 // GetSuspendDetails returns detailed suspend information with hidden reason for dev

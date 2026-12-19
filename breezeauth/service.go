@@ -301,7 +301,9 @@ func (s *Service) Login(req LoginRequest) (*User, string, error) {
 	if !CheckPasswordHash(req.Password, user.PasswordHash) {
 		locked := s.throttle.fail(identifier, req.ClientIP, now, maxAttempts, suspendDuration)
 
-		user.FailedLoginAttempts++
+		if user.IsActive != 0 { // akun nonaktif: tidak perlu suspend level akun
+			user.FailedLoginAttempts++
+		}
 		if user.FailedLoginAttempts >= accountLimit {
 			until := now.Add(suspendDuration)
 			user.SuspendedUntil = &until
@@ -669,7 +671,7 @@ func (s *Service) SetRole(userID, role string) error {
 	return nil
 }
 
-// UnsuspendUser reactivates a suspended user account (dapat dipanggil oleh role dev/admin)
+// UnsuspendUser lifts suspension and login locks. It does not reactivate a deactivated (is_active=0) account (dapat dipanggil oleh role dev/admin)
 func (s *Service) UnsuspendUser(userID string) error {
 	var user User
 	if err := s.db.First(&user, "id = ?", userID).Error; err != nil {
@@ -682,7 +684,7 @@ func (s *Service) UnsuspendUser(userID string) error {
 	user.SuspendedUntil = nil
 	user.SuspendReason = ""
 	user.FailedLoginAttempts = 0
-	user.IsActive = 1
+	// IsActive sengaja tidak disentuh: akun yang dinonaktifkan admin harus tetap nonaktif.
 
 	s.throttle.clear(normalizeIdent(user.Email), normalizeIdent(user.Username))
 
