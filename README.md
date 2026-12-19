@@ -17,21 +17,31 @@ Proyek ini memiliki **2 Mode Penggunaan**:
 
 - 🔑 **Kunci Primer ULID:** Identifier 26 karakter berbasis waktu (*time-ordered*), aman dan efisien di database.
 - 🔀 **Fleksibilitas Login:** Pengguna dapat login menggunakan **Email** maupun **Username**.
-- 🛡️ **Anti-Brute Force Throttling & Suspend 10 Menit:**
-  - Jika salah memasukkan kredensial sebanyak **3 kali berturut-turut**, akun otomatis ditangguhkan (*suspended*) selama **10 menit**.
-  - Menyimpan **keterangan suspend tersembunyi** di database (`json:"-"`) yang mencatat timestamp dan alasan suspensi tanpa bocor ke respon publik.
-  - Akun yang di-suspend dapat diaktifkan kembali secara instan oleh role **developer/admin** sebelum 10 menit selesai.
+- 🛡️ **Anti-Brute Force Throttling (per identifier + IP):**
+  - Jika salah memasukkan kredensial sebanyak **3 kali berturut-turut** (`MaxFailedLoginAttempts`), pasangan *identifier + IP klien* tersebut dikunci selama **10 menit** (`SuspendDuration`). Pemilik akun yang login dari IP lain tidak terkena imbas, sehingga penyerang tidak bisa mengunci akun orang lain (*lock-DoS*).
+  - **Anti-enumerasi:** identifier yang tidak terdaftar diperlakukan identik dengan yang terdaftar (pesan error sama, waktu proses bcrypt sama, throttle sama), sehingga keberadaan akun tidak bisa ditebak dari respons.
+  - **Suspend tingkat akun:** jika total kegagalan dari banyak IP mencapai `AccountLockThreshold` (default `MaxFailedLoginAttempts × 5`), seluruh akun disuspend sementara.
+  - Menyimpan **keterangan suspend tersembunyi** di database (`json:"-"`) berisi waktu, jumlah gagal, dan IP, tanpa bocor ke respons publik.
+  - Role **developer/admin** dapat membuka kunci secara instan sebelum waktunya habis. Membuka suspend **tidak** mengaktifkan kembali akun yang sengaja dinonaktifkan (`is_active = 0`).
+- 👮 **Role-Based Guard:** kolom `role` (`user` default, `admin`, `developer`). Endpoint manajemen suspend hanya bisa diakses admin/developer (403 untuk lainnya). Role dibaca dari database pada setiap pengecekan, sehingga pencabutan role langsung berlaku.
 - ☑️ **Checklist Remember Me:** Opsi `remember_me: true` pada payload login yang memperpanjang masa aktif token JWT secara otomatis (default: **30 hari** vs **24 jam**).
-- 🔒 **Proteksi XSS Otomatis:** Semua input teks (`name`, `username`) secara otomatis disanitasi dengan HTML entity escaping untuk mencegah serangan *Stored XSS*.
-- 🎫 **Stateless JWT:** Token HS256 yang aman, memuat data klaim penting (`user_id`, `email`, `username`).
+- 🔒 **Validasi & Proteksi XSS:**
+  - `name` di-escape HTML (mencegah *Stored XSS*), panjang 1-100 karakter.
+  - `username` memakai allow-list ketat: huruf kecil, angka, `.`, `_`, `-`; 3-50 karakter. Tidak perlu escape.
+  - `email` divalidasi format dan panjangnya (maks 100).
+  - `password` minimal **8 karakter**, maksimal **72 byte** (batas bcrypt), dan tidak boleh sama dengan username/email. Berlaku di register, reset, dan ganti password.
+- 🎫 **JWT HS256:** memuat klaim `user_id`, `email`, `username`. `JWTSecret` **wajib** diisi, minimal 32 byte, dan placeholder ditolak saat inisialisasi.
+- ⛔ **Token Langsung Dicabut:** middleware berbasis service memeriksa akun di database, sehingga token milik user yang disuspend, dinonaktifkan, atau dihapus langsung ditolak (1 query per request).
 - ✉️ **Alur Forgot & Reset Password:** Token acak kriptografis dengan penyimpanan aman (SHA-256 hash) dan waktu kedaluwarsa otomatis.
 - 📬 **Verifikasi Email:** Fitur verifikasi email yang dapat diaktifkan atau dinonaktifkan sesuai kebutuhan (`RequireEmailVerification`).
 - 📨 **Dual Mailer Driver:**
   - `LogMailer` (Default): Menampilkan simulasi email dan tautan reset password langsung di terminal/konsol agar dev lokal tidak membutuhkan akun SMTP.
   - `SMTPMailer`: Pengiriman email HTML sesungguhnya ke server SMTP (Mailtrap, SendGrid, Gmail, dll).
 - 🧩 **Multi-Framework Middleware:**
-  - `breezeauth.BreezeMiddleware(jwtSecret)` untuk framework **Breeze v2**.
-  - `breezeauth.AuthMiddleware(jwtSecret)` untuk standar **`net/http`** (kompatibel dengan Chi, Gin, Fiber adaptor, Gorilla, dll).
+  - `authSvc.BreezeMiddleware()` untuk framework **Breeze v2**.
+  - `authSvc.AuthMiddleware()` untuk standar **`net/http`** (kompatibel dengan Chi, Gin, Fiber adaptor, Gorilla, dll).
+  - Versi stateless `breezeauth.BreezeMiddleware(secret)` / `breezeauth.AuthMiddleware(secret)` tetap tersedia, tetapi hanya memeriksa tanda tangan dan masa berlaku token (tidak mencabut token user yang disuspend).
+  - Respons 401 bersifat generik dan tidak membocorkan detail kesalahan token.
 - 👤 **Manajemen Profil & Kata Sandi:** Endpoint get user (`/me`), update profil, dan ganti kata sandi dengan verifikasi kata sandi lama.
 
 ---
@@ -66,7 +76,7 @@ func initDB(db *gorm.DB) error {
 ```
 
 Tabel yang dibuat secara otomatis:
-1. `users` (`id`, `name`, `username`, `email`, `password_hash`, `email_verified_at`, `is_active`, `failed_login_attempts`, `suspended_until`, `suspend_reason`, timestamps)
+1. `users` (`id`, `name`, `username`, `email`, `password_hash`, `email_verified_at`, `is_active`, `failed_login_attempts`, `suspended_until`, `suspend_reason`, `role`, timestamps)
 2. `password_reset_tokens` (`email`, `token_hash`, `expires_at`, `created_at`)
 3. `email_verification_tokens` (`user_id`, `token_hash`, `expires_at`, `created_at`)
 
@@ -74,22 +84,28 @@ Tabel yang dibuat secara otomatis:
 
 ### 2. Inisialisasi Service Autentikasi
 
+`JWTSecret` **wajib** diisi (minimal 32 byte, bukan placeholder). Buat dengan `openssl rand -hex 32`. Gunakan `NewService` untuk menangani error konfigurasi; `New` akan *panic* jika konfigurasi tidak valid.
+
 ```go
 package main
 
 import (
+    "log"
+    "os"
     "time"
+
     "github.com/HumaCode/go-breeze-auth/breezeauth"
     "gorm.io/gorm"
 )
 
 func setupAuthService(db *gorm.DB) *breezeauth.Service {
-    return breezeauth.New(db, breezeauth.Config{
-        JWTSecret:                   "kunci-rahasia-jwt-anda-di-production",
+    svc, err := breezeauth.NewService(db, breezeauth.Config{
+        JWTSecret:                   os.Getenv("JWT_SECRET"), // wajib, min. 32 byte
         JWTExpiration:               24 * time.Hour,
         JWTRememberMeExpiration:     30 * 24 * time.Hour, // 30 hari jika remember_me aktif
-        MaxFailedLoginAttempts:      3,                   // Suspend setelah 3x gagal login
-        SuspendDuration:             10 * time.Minute,    // Durasi suspend 10 menit
+        MaxFailedLoginAttempts:      3,                   // Kunci pasangan identifier+IP setelah 3x gagal
+        SuspendDuration:             10 * time.Minute,    // Durasi kunci 10 menit
+        AccountLockThreshold:        15,                  // Total gagal lintas IP sebelum akun disuspend (default MaxFailed*5)
         ResetTokenExpiration:        60 * time.Minute,
         VerificationTokenExpiration: 24 * time.Hour,
         FrontendResetPasswordURL:    "http://localhost:3000/reset-password",
@@ -97,6 +113,10 @@ func setupAuthService(db *gorm.DB) *breezeauth.Service {
         Mailer:                      breezeauth.NewLogMailer(), // atau breezeauth.NewSMTPMailer(...)
         RequireEmailVerification:    false,
     })
+    if err != nil {
+        log.Fatalf("konfigurasi auth tidak valid: %v", err)
+    }
+    return svc
 }
 ```
 
@@ -120,8 +140,11 @@ user, token, err := authSvc.Login(breezeauth.LoginRequest{
     Identifier: "budi@example.com", // Bisa juga username: "budipratama"
     Password:   "passwordRahasia123",
     RememberMe: true,                 // Token berlaku 30 hari
+    ClientIP:   "203.0.113.7",        // IP klien, dipakai throttle per identifier+IP
 })
 ```
+
+> ⚠️ Isi `ClientIP` dari IP koneksi TCP yang sebenarnya. Jangan mempercayai header `X-Forwarded-For` mentah karena bisa dipalsukan untuk menghindari throttle. Di belakang reverse proxy, ambil IP asli dari proxy yang Anda percaya. Jika `ClientIP` kosong, semua klien berbagi satu bucket per identifier.
 
 #### C. Lupa & Reset Password
 ```go
@@ -138,16 +161,26 @@ err := authSvc.ResetPassword(breezeauth.ResetPasswordRequest{
 })
 ```
 
-#### D. Verifikasi & Pengelolaan Akun Suspend (Role Dev/Admin)
+#### D. Role & Pengelolaan Akun Suspend (Dev/Admin)
 ```go
-// 1. Melihat detail dan keterangan suspend tersembunyi (hanya dev)
+// Register selalu membuat role "user". Angkat admin pertama secara manual (seed/CLI), bukan lewat HTTP:
+err := authSvc.SetRole(userID, breezeauth.RoleDeveloper) // RoleUser | RoleAdmin | RoleDeveloper
+
+// Guard di handler Anda sendiri:
+if err := authSvc.RequireRole(callerID, breezeauth.RoleAdmin, breezeauth.RoleDeveloper); err != nil {
+    // err == breezeauth.ErrForbidden -> balas 403
+}
+
+// 1. Melihat detail dan keterangan suspend tersembunyi
 info, err := authSvc.GetSuspendDetails(targetUserID)
-fmt.Printf("Status Suspend: %v, Alasan: %s, Sisa Waktu: %d detik\n", 
+fmt.Printf("Status Suspend: %v, Alasan: %s, Sisa Waktu: %d detik\n",
     info.IsSuspended, info.SuspendReason, info.RemainingSeconds)
 
-// 2. Membuka kembali akun yang ditangguhkan sebelum 10 menit selesai
-err := authSvc.UnsuspendUser(targetUserID)
+// 2. Membuka suspend dan kunci login (tidak mengaktifkan akun yang is_active = 0)
+err = authSvc.UnsuspendUser(targetUserID)
 ```
+
+> `GetSuspendDetails` dan `UnsuspendUser` pada service **tidak** memeriksa role. Pengecekan role dilakukan di handler (server standalone sudah melakukannya). Jika Anda memakainya di handler sendiri, panggil `RequireRole` terlebih dahulu.
 
 ---
 
@@ -156,7 +189,7 @@ err := authSvc.UnsuspendUser(targetUserID)
 #### Framework Breeze v2:
 ```go
 r := breeze.NewRouter()
-authMw := breezeauth.BreezeMiddleware("kunci-rahasia-jwt-anda")
+authMw := authSvc.BreezeMiddleware() // memeriksa akun di DB: suspend/nonaktif langsung berlaku
 
 // Lindungi endpoint profil
 r.HandleBlocking(breeze.GET, "/api/v1/profile", profileHandler, authMw)
@@ -166,7 +199,7 @@ r.HandleBlocking(breeze.GET, "/api/v1/profile", profileHandler, authMw)
 ```go
 r := chi.NewRouter()
 
-r.Use(breezeauth.AuthMiddleware("kunci-rahasia-jwt-anda"))
+r.Use(authSvc.AuthMiddleware())
 r.Get("/api/v1/profile", func(w http.ResponseWriter, r *http.Request) {
     claims, ok := breezeauth.ClaimsFromContext(r.Context())
     userID := breezeauth.UserIDFromContext(r.Context())
@@ -201,7 +234,8 @@ Jika Anda ingin menjalankan repositori ini sebagai server API mandiri:
    DB_NAME=go_breeze_auth
    DB_SSLMODE=disable
 
-   JWT_SECRET=super-secret-jwt-key
+   # Wajib, minimal 32 karakter. Generate: openssl rand -hex 32
+   JWT_SECRET=
    JWT_EXPIRATION_HOURS=24
 
    MAILER_DRIVER=log # Gunakan 'log' untuk dev lokal atau 'smtp' untuk production
@@ -212,7 +246,13 @@ Jika Anda ingin menjalankan repositori ini sebagai server API mandiri:
    go run cmd/api/main.go
    ```
 
-Server akan otomatis memigrasi tabel database dan mendengarkan request pada port `8000`.
+Server akan otomatis memigrasi tabel database dan mendengarkan request pada port `8000`. Server **menolak start** jika `JWT_SECRET` kosong, kurang dari 32 karakter, atau masih placeholder.
+
+Untuk membuat admin/developer pertama, ubah role langsung di database (setelah register):
+
+```sql
+UPDATE users SET role = 'developer' WHERE email = 'anda@example.com';
+```
 
 ---
 
@@ -231,8 +271,10 @@ Server akan otomatis memigrasi tabel database dan mendengarkan request pada port
 | `PUT` | `/api/v1/auth/password` | Bearer Token | Ganti kata sandi pengguna |
 | `POST` | `/api/v1/auth/resend-verification` | Bearer Token | Kirim ulang email verifikasi |
 | `POST` | `/api/v1/auth/logout` | Bearer Token | Notifikasi logout client |
-| `POST` | `/api/v1/auth/users/:id/unsuspend` | Dev / Admin | Mengaktifkan kembali akun yang kena suspend throttle |
+| `POST` | `/api/v1/auth/users/:id/unsuspend` | Dev / Admin | Membuka suspend/kunci login (tidak mengaktifkan akun nonaktif) |
 | `GET` | `/api/v1/auth/users/:id/suspend-details` | Dev / Admin | Melihat detail status & alasan suspend tersembunyi |
+
+Endpoint Dev / Admin mengembalikan `401` tanpa token valid dan `403` jika role bukan `admin`/`developer`. Request yang melanggar aturan input (username, email, password) dijawab `400`; username/email yang sudah dipakai dijawab `409`.
 
 ---
 
@@ -270,7 +312,7 @@ Server akan otomatis memigrasi tabel database dan mendengarkan request pada port
 ```
 
 **Response Throttled / Suspend (429 Too Many Requests):**
-*(Muncul otomatis jika salah memasukkan kredensial sebanyak 3 kali)*
+*(Muncul otomatis jika salah memasukkan kredensial sebanyak 3 kali dari IP yang sama. Angka dan durasi pada pesan mengikuti `MaxFailedLoginAttempts` dan `SuspendDuration`. Respons identik untuk akun yang tidak terdaftar.)*
 ```json
 {
   "success": false,
@@ -317,13 +359,13 @@ Server akan otomatis memigrasi tabel database dan mendengarkan request pada port
 
 ## 🧪 Menjalankan Unit Tests
 
-Seluruh skenario pengujian (Register, Login, Remember Me, XSS Sanitization, Throttling & Suspend 10 Menit, Dev Unsuspend, Forgot & Reset Password, Email Verification, Mailer, dan Middleware) dapat diuji langsung menggunakan database in-memory:
+Seluruh skenario pengujian (Register, Login, Remember Me, XSS & validasi input, Throttling per IP, anti-enumerasi, Suspend, Role Guard, pencabutan token, validasi `JWTSecret`, Forgot & Reset Password, Email Verification, Mailer, dan Middleware) dapat diuji langsung menggunakan database in-memory:
 
 ```bash
 go test -v ./...
 ```
 
-Output:
+Contoh output (daftar test bertambah seiring pengembangan):
 ```text
 === RUN   TestRegisterAndLogin
 --- PASS: TestRegisterAndLogin (0.19s)
