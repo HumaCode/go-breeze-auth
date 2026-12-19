@@ -729,3 +729,47 @@ func TestMapUniqueViolation(t *testing.T) {
 		t.Errorf("own row must not count, got %v", err)
 	}
 }
+
+func TestInputValidation(t *testing.T) {
+	_, _, svc := setupTestDB(t)
+	base := RegisterRequest{Name: "Ok", Username: "okuser", Email: "ok@example.com", Password: "goodpassword"}
+	cases := []struct {
+		name string
+		mut  func(*RegisterRequest)
+		want error
+	}{
+		{"username html", func(r *RegisterRequest) { r.Username = "<b>x</b>" }, ErrInvalidUsername},
+		{"username short", func(r *RegisterRequest) { r.Username = "ab" }, ErrInvalidUsername},
+		{"username space", func(r *RegisterRequest) { r.Username = "a b c" }, ErrInvalidUsername},
+		{"email bad", func(r *RegisterRequest) { r.Email = "not-an-email" }, ErrInvalidEmail},
+		{"email display name", func(r *RegisterRequest) { r.Email = "Bob <bob@example.com>" }, ErrInvalidEmail},
+		{"name too long", func(r *RegisterRequest) { r.Name = strings.Repeat("a", 101) }, ErrInvalidName},
+		{"password short", func(r *RegisterRequest) { r.Password = "short" }, ErrWeakPassword},
+		{"password too long", func(r *RegisterRequest) { r.Password = strings.Repeat("a", 73) }, ErrWeakPassword},
+		{"password = username", func(r *RegisterRequest) { r.Username = "samesame"; r.Password = "SameSame" }, ErrWeakPassword},
+	}
+	for _, c := range cases {
+		r := base
+		c.mut(&r)
+		if _, _, err := svc.Register(r); !errors.Is(err, c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, err, c.want)
+		}
+	}
+
+	u, _, err := svc.Register(base)
+	if err != nil {
+		t.Fatalf("valid input rejected: %v", err)
+	}
+	if err := svc.UpdatePassword(u.ID, UpdatePasswordRequest{CurrentPassword: "goodpassword", NewPassword: "short"}); !errors.Is(err, ErrWeakPassword) {
+		t.Errorf("UpdatePassword weak: %v", err)
+	}
+	if _, err := svc.UpdateProfile(u.ID, UpdateProfileRequest{Username: "<x>"}); !errors.Is(err, ErrInvalidUsername) {
+		t.Errorf("UpdateProfile username: %v", err)
+	}
+	if _, err := svc.UpdateProfile(u.ID, UpdateProfileRequest{Email: "bad"}); !errors.Is(err, ErrInvalidEmail) {
+		t.Errorf("UpdateProfile email: %v", err)
+	}
+	if _, err := svc.UpdateProfile(u.ID, UpdateProfileRequest{Name: "New Name"}); err != nil {
+		t.Errorf("name-only update must work: %v", err)
+	}
+}

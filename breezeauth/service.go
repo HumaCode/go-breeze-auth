@@ -3,7 +3,6 @@ package breezeauth
 import (
 	"errors"
 	"fmt"
-	"html"
 	"net/url"
 	"strings"
 	"sync"
@@ -156,13 +155,22 @@ func (s *Service) mapUniqueViolation(err error, username, email, excludeID strin
 
 // Register registers a new user, hashes the password, and returns the user & JWT token
 func (s *Service) Register(req RegisterRequest) (*User, string, error) {
-	// XSS Sanitization & normalisasi
-	req.Name = html.EscapeString(strings.TrimSpace(req.Name))
-	req.Username = html.EscapeString(strings.ToLower(strings.TrimSpace(req.Username)))
-	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
-
-	if req.Name == "" || req.Username == "" || req.Email == "" || req.Password == "" {
+	if strings.TrimSpace(req.Name) == "" || strings.TrimSpace(req.Username) == "" || strings.TrimSpace(req.Email) == "" || req.Password == "" {
 		return nil, "", ErrEmptyFields
+	}
+
+	var err error
+	if req.Name, err = normalizeName(req.Name); err != nil {
+		return nil, "", err
+	}
+	if req.Username, err = normalizeUsername(req.Username); err != nil {
+		return nil, "", err
+	}
+	if req.Email, err = normalizeEmail(req.Email); err != nil {
+		return nil, "", err
+	}
+	if err := validatePassword(req.Password, req.Username, req.Email); err != nil {
+		return nil, "", err
 	}
 
 	// Check unique username
@@ -421,6 +429,10 @@ func (s *Service) ResetPassword(req ResetPasswordRequest) error {
 		return ErrInvalidOrExpiredToken
 	}
 
+	if err := validatePassword(req.NewPassword, email); err != nil {
+		return err
+	}
+
 	newHash, err := HashPassword(req.NewPassword)
 	if err != nil {
 		return err
@@ -513,9 +525,25 @@ func (s *Service) UpdateProfile(userID string, req UpdateProfileRequest) (*User,
 		return nil, err
 	}
 
-	req.Name = html.EscapeString(strings.TrimSpace(req.Name))
-	req.Username = html.EscapeString(strings.ToLower(strings.TrimSpace(req.Username)))
-	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
+	if strings.TrimSpace(req.Name) != "" {
+		if req.Name, err = normalizeName(req.Name); err != nil {
+			return nil, err
+		}
+	}
+	if strings.TrimSpace(req.Username) != "" {
+		if req.Username, err = normalizeUsername(req.Username); err != nil {
+			return nil, err
+		}
+	} else {
+		req.Username = ""
+	}
+	if strings.TrimSpace(req.Email) != "" {
+		if req.Email, err = normalizeEmail(req.Email); err != nil {
+			return nil, err
+		}
+	} else {
+		req.Email = ""
+	}
 
 	if req.Name != "" {
 		user.Name = req.Name
@@ -562,6 +590,10 @@ func (s *Service) UpdatePassword(userID string, req UpdatePasswordRequest) error
 
 	if !CheckPasswordHash(req.CurrentPassword, user.PasswordHash) {
 		return ErrInvalidCurrentPassword
+	}
+
+	if err := validatePassword(req.NewPassword, user.Username, user.Email); err != nil {
+		return err
 	}
 
 	newHash, err := HashPassword(req.NewPassword)
